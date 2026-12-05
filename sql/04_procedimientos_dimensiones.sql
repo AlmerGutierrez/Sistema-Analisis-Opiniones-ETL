@@ -40,6 +40,27 @@ CREATE TABLE IF NOT EXISTS dim_sentimiento (
     nombre         VARCHAR(20) NOT NULL UNIQUE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
+-- ---------------------------------------------------------------------
+-- Normalización de identificadores. Las fuentes escriben el mismo cliente/producto de formas distintas: 7, 007, C007, P016.
+-- fn_normalizar_id devuelve el número (C007 -> 7; P016 -> 16; 007 -> 7) o NULL si el valor no es reconocible: prefijo distinto
+-- del esperado (un producto no puede llamarse C007), más de 9 dígitos, texto, vacío o 0 (reservado). Es la ÚNICA regla de
+-- equivalencia del proyecto: la usan las dimensiones y la carga de hechos. p_prefijo es 'C' (clientes) o 'P' (productos).
+-- ---------------------------------------------------------------------
+DROP FUNCTION IF EXISTS fn_normalizar_id;
+DELIMITER $$
+CREATE FUNCTION fn_normalizar_id(p_id VARCHAR(20), p_prefijo CHAR(1))
+RETURNS INT
+DETERMINISTIC
+NO SQL
+BEGIN
+    RETURN CASE
+        WHEN TRIM(p_id) REGEXP CONCAT('(?i)^(', p_prefijo, ')?[0-9]{1,9}$')
+            THEN NULLIF(CAST(REGEXP_REPLACE(TRIM(p_id), CONCAT('^', p_prefijo), '', 1, 0, 'i') AS UNSIGNED), 0)
+        ELSE NULL
+    END;
+END$$
+DELIMITER ;
+
 DROP PROCEDURE IF EXISTS sp_cargar_dim_sentimiento;
 DELIMITER $$
 CREATE PROCEDURE sp_cargar_dim_sentimiento(
@@ -209,11 +230,11 @@ BEGIN
     ELSE
         SELECT MIN(f), MAX(f) INTO v_desde, v_hasta
         FROM (
-            SELECT fecha AS f FROM opiniones_staging.stg_encuesta
+            SELECT fecha AS f FROM opiniones_staging.stg_encuesta WHERE id_ejecucion = p_id_ejecucion
             UNION ALL
-            SELECT fecha AS f FROM opiniones_staging.stg_resena
+            SELECT fecha AS f FROM opiniones_staging.stg_resena WHERE id_ejecucion = p_id_ejecucion
             UNION ALL
-            SELECT fecha AS f FROM opiniones_staging.stg_comentario_social
+            SELECT fecha AS f FROM opiniones_staging.stg_comentario_social WHERE id_ejecucion = p_id_ejecucion
         ) fechas;
 
         IF v_desde IS NULL OR v_hasta IS NULL THEN
@@ -330,9 +351,10 @@ BEGIN
     SET p_actualizadas = 0;
     SET p_rechazadas = 0;
 
+    -- rn = id_fila de staging (orden de llegada); el id se normaliza con fn_normalizar_id (7, P007 -> 7)
     DROP TEMPORARY TABLE IF EXISTS tmp_stg_prod;
     CREATE TEMPORARY TABLE tmp_stg_prod (
-        rn          INT AUTO_INCREMENT PRIMARY KEY,
+        rn          INT PRIMARY KEY,
         id_producto VARCHAR(20)  CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL,
         nombre      VARCHAR(100) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL,
         categoria   VARCHAR(50)  CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL,
@@ -340,14 +362,16 @@ BEGIN
         sk          INT          NULL
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
-    INSERT INTO tmp_stg_prod (id_producto, nombre, categoria, es_valido, sk)
+    INSERT INTO tmp_stg_prod (rn, id_producto, nombre, categoria, es_valido, sk)
     SELECT
+        id_fila,
         TRIM(id_producto),
         TRIM(nombre),
         TRIM(categoria),
-        IF(TRIM(id_producto) REGEXP '^[1-9][0-9]{0,8}$' AND TRIM(nombre) <> '' AND TRIM(categoria) <> '', 1, 0),
-        IF(TRIM(id_producto) REGEXP '^[1-9][0-9]{0,8}$', CAST(TRIM(id_producto) AS UNSIGNED), NULL)
-    FROM opiniones_staging.stg_producto;
+        IF(fn_normalizar_id(id_producto, 'P') IS NOT NULL AND TRIM(nombre) <> '' AND TRIM(categoria) <> '', 1, 0),
+        fn_normalizar_id(id_producto, 'P')
+    FROM opiniones_staging.stg_producto
+    WHERE id_ejecucion = p_id_ejecucion;
 
     SELECT COUNT(*) INTO p_leidas FROM tmp_stg_prod;
 
@@ -358,11 +382,14 @@ BEGIN
         categoria   VARCHAR(50)  CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
-    INSERT IGNORE INTO tmp_dim_producto (sk_producto, nombre, categoria)
-    SELECT sk, nombre, categoria
-    FROM tmp_stg_prod
-    WHERE es_valido = 1
-    ORDER BY rn;
+    -- Si un id se repite entre filas válidas, gana la primera (por orden de llegada); las demás se rechazan abajo.
+    INSERT INTO tmp_dim_producto (sk_producto, nombre, categoria)
+    SELECT x.sk, x.nombre, x.categoria
+    FROM (
+        SELECT s.*, ROW_NUMBER() OVER (PARTITION BY s.es_valido, s.sk ORDER BY s.rn) AS pos
+        FROM tmp_stg_prod s
+    ) x
+    WHERE x.es_valido = 1 AND x.pos = 1;
 
     START TRANSACTION;
 
@@ -370,20 +397,17 @@ BEGIN
     SELECT
         p_id_ejecucion,
         'DW: dim_producto',
-        s.rn,
+        x.rn,
         CASE
-            WHEN s.es_valido = 0 THEN CONCAT('id_producto inválido o campos vacíos: "', s.id_producto, '"')
-            ELSE CONCAT('id_producto duplicado en staging: ', s.id_producto)
+            WHEN x.es_valido = 0 THEN CONCAT('id_producto inválido o campos vacíos: "', x.id_producto, '"')
+            ELSE CONCAT('id_producto duplicado en staging: ', x.id_producto)
         END,
         UTC_TIMESTAMP()
-    FROM tmp_stg_prod s
-    WHERE s.es_valido = 0
-       OR s.rn > (
-           SELECT MIN(t2.rn_calc) FROM (
-               SELECT TRIM(id_producto) AS pid, ROW_NUMBER() OVER () AS rn_calc
-               FROM opiniones_staging.stg_producto
-           ) t2 WHERE t2.pid = s.id_producto
-       );
+    FROM (
+        SELECT s.*, ROW_NUMBER() OVER (PARTITION BY s.es_valido, s.sk ORDER BY s.rn) AS pos
+        FROM tmp_stg_prod s
+    ) x
+    WHERE x.es_valido = 0 OR x.pos > 1;
     SET v_rec = ROW_COUNT();
 
     UPDATE dim_producto d
@@ -437,21 +461,24 @@ BEGIN
 
     DROP TEMPORARY TABLE IF EXISTS tmp_stg_cli;
     CREATE TEMPORARY TABLE tmp_stg_cli (
-        rn         INT AUTO_INCREMENT PRIMARY KEY,
+        rn         INT PRIMARY KEY,
         id_cliente VARCHAR(20)  CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL,
         nombre     VARCHAR(100) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL,
         es_valido  TINYINT(1)   NOT NULL,
         sk         INT          NULL
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
-    INSERT INTO tmp_stg_cli (id_cliente, nombre, es_valido, sk)
+    INSERT INTO tmp_stg_cli (rn, id_cliente, nombre, es_valido, sk)
     SELECT
+        id_fila,
         TRIM(id_cliente),
         TRIM(nombre),
-        IF(TRIM(id_cliente) REGEXP '^[1-9][0-9]{0,8}$' AND TRIM(nombre) <> '', 1, 0),
-        IF(TRIM(id_cliente) REGEXP '^[1-9][0-9]{0,8}$', CAST(TRIM(id_cliente) AS UNSIGNED), NULL)
-    FROM opiniones_staging.stg_cliente;
+        IF(fn_normalizar_id(id_cliente, 'C') IS NOT NULL AND TRIM(nombre) <> '', 1, 0),
+        fn_normalizar_id(id_cliente, 'C')
+    FROM opiniones_staging.stg_cliente
+    WHERE id_ejecucion = p_id_ejecucion;
 
+    -- +1 por el miembro especial «Anónimo» (sk 0)
     SELECT COUNT(*) + 1 INTO p_leidas FROM tmp_stg_cli;
 
     DROP TEMPORARY TABLE IF EXISTS tmp_dim_cliente;
@@ -460,14 +487,18 @@ BEGIN
         nombre     VARCHAR(100) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
+    -- 0 = comentario sin cliente (anónimo LEGÍTIMO, p. ej. redes sociales sin id_cliente). Un id_cliente que viene informado
+    -- pero no existe en el maestro NO es anónimo: la carga de hechos lo rechaza (CLIENTE_INEXISTENTE).
     INSERT INTO tmp_dim_cliente (sk_cliente, nombre)
     VALUES (0, 'Anónimo');
 
-    INSERT IGNORE INTO tmp_dim_cliente (sk_cliente, nombre)
-    SELECT sk, nombre
-    FROM tmp_stg_cli
-    WHERE es_valido = 1
-    ORDER BY rn;
+    INSERT INTO tmp_dim_cliente (sk_cliente, nombre)
+    SELECT x.sk, x.nombre
+    FROM (
+        SELECT s.*, ROW_NUMBER() OVER (PARTITION BY s.es_valido, s.sk ORDER BY s.rn) AS pos
+        FROM tmp_stg_cli s
+    ) x
+    WHERE x.es_valido = 1 AND x.pos = 1;
 
     START TRANSACTION;
 
@@ -475,20 +506,17 @@ BEGIN
     SELECT
         p_id_ejecucion,
         'DW: dim_cliente',
-        s.rn,
+        x.rn,
         CASE
-            WHEN s.es_valido = 0 THEN CONCAT('id_cliente inválido o nombre vacío: "', s.id_cliente, '"')
-            ELSE CONCAT('id_cliente duplicado en staging: ', s.id_cliente)
+            WHEN x.es_valido = 0 THEN CONCAT('id_cliente inválido o nombre vacío: "', x.id_cliente, '"')
+            ELSE CONCAT('id_cliente duplicado en staging: ', x.id_cliente)
         END,
         UTC_TIMESTAMP()
-    FROM tmp_stg_cli s
-    WHERE s.es_valido = 0
-       OR s.rn > (
-           SELECT MIN(t2.rn_calc) FROM (
-               SELECT TRIM(id_cliente) AS cid, ROW_NUMBER() OVER () AS rn_calc
-               FROM opiniones_staging.stg_cliente
-           ) t2 WHERE t2.cid = s.id_cliente
-       );
+    FROM (
+        SELECT s.*, ROW_NUMBER() OVER (PARTITION BY s.es_valido, s.sk ORDER BY s.rn) AS pos
+        FROM tmp_stg_cli s
+    ) x
+    WHERE x.es_valido = 0 OR x.pos > 1;
     SET v_rec = ROW_COUNT();
 
     UPDATE dim_cliente d

@@ -5,6 +5,11 @@ from pathlib import Path
 RAIZ_API = Path(__file__).resolve().parent.parent
 
 
+def _es_valor_de_ejemplo(valor):
+    v = valor.strip().lower()
+    return v == "" or v.startswith("tu_") or v.startswith("cambia") or "<" in v
+
+
 def _cargar_env():
     ruta = RAIZ_API / ".env"
     if not ruta.exists():
@@ -14,7 +19,10 @@ def _cargar_env():
         if not linea or linea.startswith("#") or "=" not in linea:
             continue
         clave, valor = linea.split("=", 1)
-        os.environ.setdefault(clave.strip(), valor.strip().strip('"').strip("'"))
+        valor = valor.strip().strip('"').strip("'")
+        if _es_valor_de_ejemplo(valor):
+            continue        # un valor de ejemplo (p. ej. «tu_contraseña_de_mysql») no es una configuración real
+        os.environ.setdefault(clave.strip(), valor)
 
 
 _cargar_env()
@@ -27,7 +35,7 @@ class Config:
     DB_USER = os.getenv("DB_USER", "root")
     DB_PASSWORD = os.getenv("DB_PASSWORD", "")
     DB_DW = os.getenv("DB_DW_NAME", "opiniones_dw")
-    DB_OLTP = os.getenv("DB_OLTP_NAME", "opiniones_clientes")
+    DB_STAGING = os.getenv("DB_STAGING_NAME", "opiniones_staging")
     RUTA_CSV_SOCIAL = Path(os.getenv("RUTA_CSV_SOCIAL", str(RAIZ_API.parent / "data" / "social_comments.csv")))
 
 

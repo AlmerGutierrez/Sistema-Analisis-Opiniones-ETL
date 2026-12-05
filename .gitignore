@@ -1,10 +1,22 @@
+# Secretos
+.env
+*.env.local
+# Entornos y cachés de Python
+.venv/
+venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+# Sistema y editores
+.DS_Store
+__MACOSX/
+.idea/
+.vscode/
+# Restos de la solución anterior en C#
 bin/
 obj/
 .vs/
 *.user
+# Salidas locales
 logs/
-.env
-.venv/
-__pycache__/
-*.pyc
-.DS_Store
+*.zip

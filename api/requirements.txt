@@ -1,4 +1,5 @@
-fastapi>=0.110,<1
-uvicorn>=0.29
-PyMySQL>=1.1
-cryptography>=41
+# Versiones fijadas: las instaladas y probadas en api/.venv (Python 3.9.6). Para actualizar, instala las nuevas y vuelve a fijar.
+fastapi==0.128.8
+uvicorn==0.39.0
+PyMySQL==1.2.4
+cryptography==50.0.2

@@ -1,5 +1,5 @@
 """Verifica la API en ejecución. Uso:  API_KEY=su_clave python pruebas/verificar_api.py
-Los valores esperados corresponden a los datos del proyecto (carga limpia con 1700 filas leidas)."""
+Los valores esperados corresponden a los datos del proyecto (carga limpia: 1600 filas extraídas, 900 opiniones leídas, 406 hechos cargados)."""
 import json
 import os
 import sys
@@ -84,13 +84,20 @@ comprobar("Opiniones filtradas por canal Twitter: total 55", s == 200 and r["tot
 s, r = llamar("/api/v1/analitica/opiniones", sentimiento="Sin clasificar", tamano=5)
 comprobar("Opiniones 'Sin clasificar': total 200", s == 200 and r["total"] == 200, r and r.get("total"))
 
-# ---- estado del ETL ----
+# ---- estado del ETL (staging + DW) ----
 s, r = llamar("/api/v1/etl/resumen")
 conteos = {(f["base"], f["tabla"]): f["registros"] for f in r}
-comprobar("ETL: opinion (transaccional) = fact_opinion (estrella) = 406",
-          conteos[("opiniones_clientes", "opinion")] == 406 and conteos[("opiniones_dw", "fact_opinion")] == 406)
+tabla = lambda t: next(v for (b, n), v in conteos.items() if n == t)
+comprobar("ETL: fact_opinion = 406 (900 leídas - 494 rechazadas por huérfanos)", tabla("fact_opinion") == 406, tabla("fact_opinion"))
+comprobar("ETL: staging tiene 1600 filas (500 + 200 + 500 + 200 + 200)",
+          sum(tabla(t) for t in ("stg_cliente", "stg_producto", "stg_encuesta", "stg_resena", "stg_comentario_social")) == 1600)
+comprobar("ETL: dim_producto 200 y dim_cliente 501 (500 + «Anónimo»)", tabla("dim_producto") == 200 and tabla("dim_cliente") == 501)
+s, r = llamar("/api/v1/etl/rechazos")
+motivos = {f["tipo_error"]: f["registros"] for f in r if f["archivo"].startswith("DW: fact_opinion")}
+comprobar("ETL: última ejecución rechazó 407 por PRODUCTO_INEXISTENTE y 473 por CLIENTE_INEXISTENTE",
+          s == 200 and motivos.get("PRODUCTO_INEXISTENTE") == 407 and motivos.get("CLIENTE_INEXISTENTE") == 473, motivos)
 s, r = llamar("/api/v1/etl/rechazos", ejecucion="todas")
-comprobar("ETL: la bitácora de rechazos responde", s == 200 and isinstance(r, list), r)
+comprobar("ETL: la bitácora de rechazos (todas las ejecuciones) responde", s == 200 and isinstance(r, list), r)
 comprobar("ejecucion con formato inválido -> 422", llamar("/api/v1/etl/rechazos", ejecucion="abc")[0] == 422)
 
 ok = sum(resultados)

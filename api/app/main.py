@@ -56,6 +56,6 @@ def salud():
         except ErrorBaseDatos:
             return "sin conexion"
     csv_ok = "ok" if fuentes.repo.existe() else "no encontrado"
-    bd_dw, bd_oltp = probar(config.DB_DW), probar(config.DB_OLTP)
-    estado = "ok" if "ok" == bd_dw == bd_oltp == csv_ok else "degradado"
-    return Salud(estado=estado, base_analitica=bd_dw, base_transaccional=bd_oltp, fuente_csv_social=csv_ok)
+    bd_dw, bd_staging = probar(config.DB_DW), probar(config.DB_STAGING)
+    estado = "ok" if "ok" == bd_dw == bd_staging == csv_ok else "degradado"
+    return Salud(estado=estado, base_analitica=bd_dw, base_staging=bd_staging, fuente_csv_social=csv_ok)

@@ -128,5 +128,5 @@ class FilaRechazo(BaseModel):
 class Salud(BaseModel):
     estado: str
     base_analitica: str
-    base_transaccional: str
+    base_staging: str
     fuente_csv_social: str

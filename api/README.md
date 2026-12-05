@@ -5,13 +5,13 @@ API REST (Python + FastAPI) conectada al resto del proyecto. Cumple dos papeles:
 1. **Fuente de datos de redes sociales** para el Worker Service: simula una API externa y entrega los comentarios paginados.
 2. **Servicio de consulta** sobre la base analítica en estrella (`opiniones_dw`) y el estado del ETL, para el dashboard.
 
-## Cómo se conecta con lo que ya existe
+## Cómo se conecta con el resto del proyecto
 
 ```
-data/social_comments.csv ──► API /api/v1/comentarios-sociales ──► Worker Service (ApiExtractor)
-CSV originales ──► ETL Python ──► opiniones_clientes (transaccional) ──► opiniones_dw (estrella)
-opiniones_dw ──────────────────► API /api/v1/analitica/*  ──► Power BI / dashboard
-opiniones_clientes.etl_rechazo ► API /api/v1/etl/*        ──► monitoreo de las cargas
+data/social_comments.csv ──► API /api/v1/comentarios-sociales ──► ETL Python (etl_python/)
+CSV + BD de reseñas + API ──► ETL Python ──► opiniones_staging ──► opiniones_dw (estrella)
+opiniones_dw ──────────────► API /api/v1/analitica/*  ──► Power BI / dashboard
+opiniones_staging.stg_rechazo ► API /api/v1/etl/*     ──► monitoreo y auditoría de las cargas
 ```
 
 ## Endpoints
@@ -27,18 +27,17 @@ Todas las rutas `/api/v1/...` exigen el encabezado `X-API-Key`. Solo `/health` y
 | `GET /api/v1/analitica/por-producto` | Ranking: `orden` = comentarios, promedio, negativas, satisfaccion; `limite`, `minimo` |
 | `GET /api/v1/analitica/tendencia-mensual` | Comentarios y puntaje promedio por mes (filtro opcional `canal`) |
 | `GET /api/v1/analitica/opiniones` | Opiniones integradas con filtros y paginación |
-| `GET /api/v1/etl/resumen` | Registros por tabla en la base transaccional y en la estrella |
-| `GET /api/v1/etl/rechazos` | Rechazos del ETL por archivo y motivo (última ejecución, una en concreto o `todas`) |
+| `GET /api/v1/etl/resumen` | Registros por tabla en staging y en la estrella |
+| `GET /api/v1/etl/rechazos` | Rechazos del ETL por fuente y motivo (`PRODUCTO_INEXISTENTE`, `CLIENTE_INEXISTENTE`, ...); última ejecución, una en concreto (GUID) o `todas` |
 
 ## Requisitos previos
 
-- La base **`opiniones_clientes`** cargada con el ETL (`python main.py --reiniciar ...`).
-- La base **`opiniones_dw`** creada y cargada con `sql/06_modelo_estrella.sql` y `sql/07_carga_estrella.sql`.
+- Las bases `opiniones_staging` y `opiniones_dw` creadas con los scripts de `sql/` (ver el README de la raíz) y cargadas con el ETL (`python -m etl_python.main`).
 - Python 3.9 o superior.
 
 ## Instalación y ejecución (macOS)
 
-Desde la carpeta `Proyecto_ETL_Opiniones/api`, con el entorno virtual del proyecto activo (`(.venv)`):
+Desde la carpeta `api/`, con el entorno virtual del proyecto activo (`(.venv)`):
 
 ```bash
 pip install -r requirements.txt
@@ -48,7 +47,7 @@ nano .env                                                          # pega la cla
 python -m uvicorn app.main:app --port 8000
 ```
 
-El archivo `.env` se lee directamente, sin pasar por la shell, así que la contraseña puede llevar cualquier carácter. **`.env` no debe subirse a GitHub**: agrega la línea `.env` al `.gitignore` del proyecto.
+El archivo `.env` se lee directamente, sin pasar por la shell, así que la contraseña puede llevar cualquier carácter. **`.env` no debe subirse a GitHub**: ya está en el `.gitignore` del proyecto. Los valores de ejemplo del `.env` (p. ej. `tu_contraseña_de_mysql`) se ignoran.
 
 Abre http://127.0.0.1:8000/docs, pulsa **Authorize**, pega la clave y prueba los endpoints desde el navegador.
 
@@ -57,11 +56,11 @@ Abre http://127.0.0.1:8000/docs, pulsa **Authorize**, pega la clave y prueba los
 Con la API en marcha, en otra Terminal:
 
 ```bash
-cd Proyecto_ETL_Opiniones/api
+cd api
 API_KEY="tu_clave" python pruebas/verificar_api.py
 ```
 
-Ejecuta 30 comprobaciones (autenticación, paginación, filtros, validaciones, indicadores y coherencia entre bases). Los valores esperados corresponden a los datos de este proyecto.
+Ejecuta 33 comprobaciones (autenticación, paginación, filtros, validaciones, indicadores y coherencia entre staging y estrella). Los valores esperados corresponden a los datos de este proyecto tras una carga limpia (406 hechos).
 
 ## Seguridad
 
